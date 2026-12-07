@@ -172,19 +172,25 @@ pub fn draw(f: &mut Frame, app: &App) {
 fn status_line(pr: &PullRequest) -> Line<'static> {
     let mut spans = Vec::new();
     if pr.is_draft {
-        spans.push(Span::styled("Draft ", Style::default().fg(Color::DarkGray)));
+        spans.push(Span::styled(
+            "Draft ",
+            Style::default().add_modifier(Modifier::DIM),
+        ));
     }
     if let Some(status) = pr.review_status {
-        let color = match status {
-            ReviewStatus::Approved => Color::Green,
-            ReviewStatus::ChangesRequested => Color::Red,
-            ReviewStatus::Requested => Color::Yellow,
-            ReviewStatus::NoReviewer => Color::LightRed,
+        let style = match status {
+            ReviewStatus::Approved => Style::default().fg(Color::Green),
+            ReviewStatus::ChangesRequested => Style::default().fg(Color::Red),
+            ReviewStatus::Requested => Style::default().fg(Color::Yellow),
+            ReviewStatus::NoReviewer => Style::default(),
         };
-        spans.push(Span::styled(status.label(), Style::default().fg(color)));
+        spans.push(Span::styled(status.label(), style));
     }
     if spans.is_empty() {
-        spans.push(Span::styled("-", Style::default().fg(Color::DarkGray)));
+        spans.push(Span::styled(
+            "-",
+            Style::default().add_modifier(Modifier::DIM),
+        ));
     }
     Line::from(spans)
 }
