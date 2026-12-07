@@ -18,27 +18,30 @@ impl PrKind {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum ReviewDecision {
+pub enum ReviewStatus {
     Approved,
     ChangesRequested,
-    ReviewRequired,
+    Requested,
+    NoReviewer,
 }
 
-impl ReviewDecision {
-    fn parse(s: &str) -> Option<Self> {
-        match s {
-            "APPROVED" => Some(ReviewDecision::Approved),
-            "CHANGES_REQUESTED" => Some(ReviewDecision::ChangesRequested),
-            "REVIEW_REQUIRED" => Some(ReviewDecision::ReviewRequired),
+impl ReviewStatus {
+    fn from_raw(decision: Option<&str>, has_review_requests: bool) -> Option<Self> {
+        match (decision, has_review_requests) {
+            (Some("APPROVED"), _) => Some(ReviewStatus::Approved),
+            (Some("CHANGES_REQUESTED"), _) => Some(ReviewStatus::ChangesRequested),
+            (_, true) => Some(ReviewStatus::Requested),
+            (Some("REVIEW_REQUIRED"), false) => Some(ReviewStatus::NoReviewer),
             _ => None,
         }
     }
 
     pub fn label(&self) -> &'static str {
         match self {
-            ReviewDecision::Approved => "Approved",
-            ReviewDecision::ChangesRequested => "Changes",
-            ReviewDecision::ReviewRequired => "Pending",
+            ReviewStatus::Approved => "Approved",
+            ReviewStatus::ChangesRequested => "Changes",
+            ReviewStatus::Requested => "Requested",
+            ReviewStatus::NoReviewer => "No reviewer",
         }
     }
 }
@@ -71,7 +74,15 @@ struct RawPullRequest {
     is_draft: bool,
     #[serde(rename = "reviewDecision")]
     review_decision: Option<String>,
+    #[serde(rename = "reviewRequests")]
+    review_requests: TotalCount,
     labels: LabelConnection,
+}
+
+#[derive(Debug, Deserialize)]
+struct TotalCount {
+    #[serde(rename = "totalCount")]
+    total_count: u64,
 }
 
 #[derive(Debug, Deserialize)]
@@ -104,10 +115,10 @@ impl RawPullRequest {
             labels: self.labels.nodes,
             kind,
             is_draft: self.is_draft,
-            review_decision: self
-                .review_decision
-                .as_deref()
-                .and_then(ReviewDecision::parse),
+            review_status: ReviewStatus::from_raw(
+                self.review_decision.as_deref(),
+                self.review_requests.total_count > 0,
+            ),
         }
     }
 }
@@ -123,7 +134,7 @@ pub struct PullRequest {
     pub labels: Vec<LabelInfo>,
     pub kind: PrKind,
     pub is_draft: bool,
-    pub review_decision: Option<ReviewDecision>,
+    pub review_status: Option<ReviewStatus>,
 }
 
 #[derive(Debug, Clone, Deserialize, PartialEq, Eq, Hash)]
@@ -183,6 +194,7 @@ query($q: String!) {
         updatedAt
         isDraft
         reviewDecision
+        reviewRequests(first: 1) { totalCount }
         repository { nameWithOwner }
         author { __typename login }
         labels(first: 100) { nodes { name color } }

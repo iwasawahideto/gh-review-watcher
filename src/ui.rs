@@ -1,5 +1,5 @@
 use crate::app::App;
-use crate::github::{PrKind, PullRequest, ReviewDecision};
+use crate::github::{PrKind, PullRequest, ReviewStatus};
 use ratatui::{
     layout::{Constraint, Direction, Layout, Rect},
     style::{Color, Modifier, Style},
@@ -58,7 +58,7 @@ pub fn draw(f: &mut Frame, app: &App) {
         Constraint::Percentage(15),
         Constraint::Length(7),
         Constraint::Percentage(25),
-        Constraint::Length(15),
+        Constraint::Length(18),
         Constraint::Percentage(15),
         Constraint::Percentage(10),
         Constraint::Percentage(12),
@@ -174,13 +174,14 @@ fn status_line(pr: &PullRequest) -> Line<'static> {
     if pr.is_draft {
         spans.push(Span::styled("Draft ", Style::default().fg(Color::DarkGray)));
     }
-    if let Some(decision) = pr.review_decision {
-        let color = match decision {
-            ReviewDecision::Approved => Color::Green,
-            ReviewDecision::ChangesRequested => Color::Red,
-            ReviewDecision::ReviewRequired => Color::Yellow,
+    if let Some(status) = pr.review_status {
+        let color = match status {
+            ReviewStatus::Approved => Color::Green,
+            ReviewStatus::ChangesRequested => Color::Red,
+            ReviewStatus::Requested => Color::Yellow,
+            ReviewStatus::NoReviewer => Color::LightRed,
         };
-        spans.push(Span::styled(decision.label(), Style::default().fg(color)));
+        spans.push(Span::styled(status.label(), Style::default().fg(color)));
     }
     if spans.is_empty() {
         spans.push(Span::styled("-", Style::default().fg(Color::DarkGray)));
