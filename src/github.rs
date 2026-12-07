@@ -45,17 +45,17 @@ impl ReviewDecision {
 
 #[derive(Debug, Deserialize)]
 struct SearchResponse {
-    data: SearchData,
+    data: Option<SearchData>,
 }
 
 #[derive(Debug, Deserialize)]
 struct SearchData {
-    search: SearchResult,
+    search: Option<SearchResult>,
 }
 
 #[derive(Debug, Deserialize)]
 struct SearchResult {
-    nodes: Vec<RawPullRequest>,
+    nodes: Vec<Option<RawPullRequest>>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -63,7 +63,7 @@ struct RawPullRequest {
     repository: RepoInfo,
     number: u64,
     title: String,
-    author: Option<AuthorInfo>,
+    author: Option<RawAuthor>,
     #[serde(rename = "updatedAt")]
     updated_at: String,
     url: String,
@@ -72,6 +72,13 @@ struct RawPullRequest {
     #[serde(rename = "reviewDecision")]
     review_decision: Option<String>,
     labels: LabelConnection,
+}
+
+#[derive(Debug, Deserialize)]
+struct RawAuthor {
+    #[serde(rename = "__typename")]
+    typename: String,
+    login: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -85,9 +92,13 @@ impl RawPullRequest {
             repository: self.repository,
             number: self.number,
             title: self.title,
-            author: self.author.unwrap_or_else(|| AuthorInfo {
-                login: "ghost".to_string(),
-            }),
+            author: AuthorInfo {
+                login: match self.author {
+                    Some(a) if a.typename == "Bot" => format!("{}[bot]", a.login),
+                    Some(a) => a.login,
+                    None => "ghost".to_string(),
+                },
+            },
             updated_at: self.updated_at,
             url: self.url,
             labels: self.labels.nodes,
@@ -173,8 +184,8 @@ query($q: String!) {
         isDraft
         reviewDecision
         repository { nameWithOwner }
-        author { login }
-        labels(first: 20) { nodes { name color } }
+        author { __typename login }
+        labels(first: 100) { nodes { name color } }
       }
     }
   }
@@ -194,15 +205,25 @@ fn search_prs(qualifier: &str) -> Result<Vec<RawPullRequest>, String> {
         .output()
         .map_err(|e| format!("Failed to run gh: {e}"))?;
 
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let parsed = serde_json::from_str::<SearchResponse>(&stdout);
+    if let Ok(SearchResponse {
+        data: Some(SearchData {
+            search: Some(result),
+        }),
+    }) = parsed
+    {
+        return Ok(result.nodes.into_iter().flatten().collect());
+    }
+
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
         return Err(format!("gh command failed: {stderr}"));
     }
-
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let response: SearchResponse =
-        serde_json::from_str(&stdout).map_err(|e| format!("Failed to parse JSON: {e}"))?;
-    Ok(response.data.search.nodes)
+    match parsed {
+        Err(e) => Err(format!("Failed to parse JSON: {e}")),
+        Ok(_) => Err("GraphQL response has no search data".to_string()),
+    }
 }
 
 pub fn fetch_review_requests() -> Result<Vec<PullRequest>, String> {

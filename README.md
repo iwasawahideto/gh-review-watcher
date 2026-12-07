@@ -4,7 +4,7 @@ GitHub上で自分にレビュー依頼された / アサインされたPRをポ
 
 ## 機能
 
-- **レビュー依頼PR** (`--review-requested=@me`) と **アサインPR** (`--assignee=@me`) を一覧表示
+- **レビュー依頼PR** (`review-requested:@me`) と **アサインPR** (`assignee:@me`) を一覧表示
 - 各PRのレビュー状態（Approved / Changes / Review）と Draft かどうかを Status 列に表示
 - 新規PR検出時に任意のコマンドを実行（macOS通知、zellijペイン起動など）
 - Enter押下で選択PRに対するアクション実行
