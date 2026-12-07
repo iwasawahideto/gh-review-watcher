@@ -1,5 +1,5 @@
 use crate::app::App;
-use crate::github::PrKind;
+use crate::github::{PrKind, PullRequest, ReviewDecision};
 use ratatui::{
     layout::{Constraint, Direction, Layout, Rect},
     style::{Color, Modifier, Style},
@@ -24,6 +24,7 @@ pub fn draw(f: &mut Frame, app: &App) {
         Cell::from("Repo"),
         Cell::from("#"),
         Cell::from("Title"),
+        Cell::from("Status"),
         Cell::from("Labels"),
         Cell::from("Author"),
         Cell::from("Updated"),
@@ -44,6 +45,7 @@ pub fn draw(f: &mut Frame, app: &App) {
                 Cell::from(pr.repo().to_string()),
                 Cell::from(format!("#{}", pr.number)),
                 Cell::from(pr.title.clone()),
+                Cell::from(status_line(pr)),
                 Cell::from(Span::styled(pr.labels_str(), Style::default().fg(Color::Cyan))),
                 Cell::from(pr.author().to_string()),
                 Cell::from(pr.updated_short().to_string()),
@@ -55,7 +57,8 @@ pub fn draw(f: &mut Frame, app: &App) {
         Constraint::Length(10),
         Constraint::Percentage(15),
         Constraint::Length(7),
-        Constraint::Percentage(30),
+        Constraint::Percentage(25),
+        Constraint::Length(15),
         Constraint::Percentage(15),
         Constraint::Percentage(10),
         Constraint::Percentage(12),
@@ -164,6 +167,25 @@ pub fn draw(f: &mut Frame, app: &App) {
         f.render_widget(Clear, area); // clear the area behind the popup
         f.render_stateful_widget(list, area, &mut state);
     }
+}
+
+fn status_line(pr: &PullRequest) -> Line<'static> {
+    let mut spans = Vec::new();
+    if pr.is_draft {
+        spans.push(Span::styled("Draft ", Style::default().fg(Color::DarkGray)));
+    }
+    if let Some(decision) = pr.review_decision {
+        let color = match decision {
+            ReviewDecision::Approved => Color::Green,
+            ReviewDecision::ChangesRequested => Color::Red,
+            ReviewDecision::ReviewRequired => Color::Yellow,
+        };
+        spans.push(Span::styled(decision.label(), Style::default().fg(color)));
+    }
+    if spans.is_empty() {
+        spans.push(Span::styled("-", Style::default().fg(Color::DarkGray)));
+    }
+    Line::from(spans)
 }
 
 /// A rectangle of the given width/height centered within `area`.

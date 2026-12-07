@@ -17,17 +17,88 @@ impl PrKind {
     }
 }
 
-#[derive(Debug, Clone, Deserialize, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ReviewDecision {
+    Approved,
+    ChangesRequested,
+    ReviewRequired,
+}
+
+impl ReviewDecision {
+    fn parse(s: &str) -> Option<Self> {
+        match s {
+            "APPROVED" => Some(ReviewDecision::Approved),
+            "CHANGES_REQUESTED" => Some(ReviewDecision::ChangesRequested),
+            "REVIEW_REQUIRED" => Some(ReviewDecision::ReviewRequired),
+            _ => None,
+        }
+    }
+
+    pub fn label(&self) -> &'static str {
+        match self {
+            ReviewDecision::Approved => "Approved",
+            ReviewDecision::ChangesRequested => "Changes",
+            ReviewDecision::ReviewRequired => "Review",
+        }
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct SearchResponse {
+    data: SearchData,
+}
+
+#[derive(Debug, Deserialize)]
+struct SearchData {
+    search: SearchResult,
+}
+
+#[derive(Debug, Deserialize)]
+struct SearchResult {
+    nodes: Vec<RawPullRequest>,
+}
+
+#[derive(Debug, Deserialize)]
 struct RawPullRequest {
-    pub repository: RepoInfo,
-    pub number: u64,
-    pub title: String,
-    pub author: AuthorInfo,
+    repository: RepoInfo,
+    number: u64,
+    title: String,
+    author: Option<AuthorInfo>,
     #[serde(rename = "updatedAt")]
-    pub updated_at: String,
-    pub url: String,
-    #[serde(default)]
-    pub labels: Vec<LabelInfo>,
+    updated_at: String,
+    url: String,
+    #[serde(rename = "isDraft")]
+    is_draft: bool,
+    #[serde(rename = "reviewDecision")]
+    review_decision: Option<String>,
+    labels: LabelConnection,
+}
+
+#[derive(Debug, Deserialize)]
+struct LabelConnection {
+    nodes: Vec<LabelInfo>,
+}
+
+impl RawPullRequest {
+    fn into_pr(self, kind: PrKind) -> PullRequest {
+        PullRequest {
+            repository: self.repository,
+            number: self.number,
+            title: self.title,
+            author: self.author.unwrap_or_else(|| AuthorInfo {
+                login: "ghost".to_string(),
+            }),
+            updated_at: self.updated_at,
+            url: self.url,
+            labels: self.labels.nodes,
+            kind,
+            is_draft: self.is_draft,
+            review_decision: self
+                .review_decision
+                .as_deref()
+                .and_then(ReviewDecision::parse),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -40,6 +111,8 @@ pub struct PullRequest {
     pub url: String,
     pub labels: Vec<LabelInfo>,
     pub kind: PrKind,
+    pub is_draft: bool,
+    pub review_decision: Option<ReviewDecision>,
 }
 
 #[derive(Debug, Clone, Deserialize, PartialEq, Eq, Hash)]
@@ -88,17 +161,35 @@ impl PullRequest {
     }
 }
 
-fn search_prs(filter: &str) -> Result<Vec<RawPullRequest>, String> {
+const SEARCH_QUERY: &str = r#"
+query($q: String!) {
+  search(query: $q, type: ISSUE, first: 100) {
+    nodes {
+      ... on PullRequest {
+        number
+        title
+        url
+        updatedAt
+        isDraft
+        reviewDecision
+        repository { nameWithOwner }
+        author { login }
+        labels(first: 20) { nodes { name color } }
+      }
+    }
+  }
+}
+"#;
+
+fn search_prs(qualifier: &str) -> Result<Vec<RawPullRequest>, String> {
     let output = Command::new("gh")
         .args([
-            "search",
-            "prs",
-            filter,
-            "--state=open",
-            "--json",
-            "repository,number,title,author,updatedAt,url,labels",
-            "--limit",
-            "100",
+            "api",
+            "graphql",
+            "-f",
+            &format!("query={SEARCH_QUERY}"),
+            "-f",
+            &format!("q=is:pr is:open {qualifier}"),
         ])
         .output()
         .map_err(|e| format!("Failed to run gh: {e}"))?;
@@ -109,45 +200,28 @@ fn search_prs(filter: &str) -> Result<Vec<RawPullRequest>, String> {
     }
 
     let stdout = String::from_utf8_lossy(&output.stdout);
-    serde_json::from_str(&stdout).map_err(|e| format!("Failed to parse JSON: {e}"))
+    let response: SearchResponse =
+        serde_json::from_str(&stdout).map_err(|e| format!("Failed to parse JSON: {e}"))?;
+    Ok(response.data.search.nodes)
 }
 
 pub fn fetch_review_requests() -> Result<Vec<PullRequest>, String> {
-    let reviews = search_prs("--review-requested=@me")?;
-    let assigned = search_prs("--assignee=@me")?;
+    let reviews = search_prs("review-requested:@me")?;
+    let assigned = search_prs("assignee:@me")?;
 
     // Deduplicate: if a PR appears in both, keep it as Review (higher priority)
     let mut seen: HashSet<(String, u64)> = HashSet::new();
     let mut result: Vec<PullRequest> = Vec::new();
 
     for raw in reviews {
-        let key = (raw.repository.name_with_owner.clone(), raw.number);
-        seen.insert(key);
-        result.push(PullRequest {
-            repository: raw.repository,
-            number: raw.number,
-            title: raw.title,
-            author: raw.author,
-            updated_at: raw.updated_at,
-            url: raw.url,
-            labels: raw.labels,
-            kind: PrKind::Review,
-        });
+        seen.insert((raw.repository.name_with_owner.clone(), raw.number));
+        result.push(raw.into_pr(PrKind::Review));
     }
 
     for raw in assigned {
         let key = (raw.repository.name_with_owner.clone(), raw.number);
         if !seen.contains(&key) {
-            result.push(PullRequest {
-                repository: raw.repository,
-                number: raw.number,
-                title: raw.title,
-                author: raw.author,
-                updated_at: raw.updated_at,
-                url: raw.url,
-                labels: raw.labels,
-                kind: PrKind::Assignee,
-            });
+            result.push(raw.into_pr(PrKind::Assignee));
         }
     }
 
