@@ -38,7 +38,7 @@ impl ReviewDecision {
         match self {
             ReviewDecision::Approved => "Approved",
             ReviewDecision::ChangesRequested => "Changes",
-            ReviewDecision::ReviewRequired => "Review",
+            ReviewDecision::ReviewRequired => "Pending",
         }
     }
 }
