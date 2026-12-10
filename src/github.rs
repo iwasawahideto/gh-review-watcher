@@ -1,6 +1,9 @@
 use serde::Deserialize;
 use std::collections::HashSet;
-use std::process::Command;
+use std::time::Duration;
+use tokio::process::Command;
+
+const GH_TIMEOUT: Duration = Duration::from_secs(60);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum PrKind {
@@ -48,17 +51,17 @@ impl ReviewStatus {
 
 #[derive(Debug, Deserialize)]
 struct SearchResponse {
-    data: Option<SearchData>,
+    data: SearchData,
 }
 
 #[derive(Debug, Deserialize)]
 struct SearchData {
-    search: Option<SearchResult>,
+    search: SearchResult,
 }
 
 #[derive(Debug, Deserialize)]
 struct SearchResult {
-    nodes: Vec<Option<RawPullRequest>>,
+    nodes: Vec<RawPullRequest>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -204,7 +207,7 @@ query($q: String!) {
 }
 "#;
 
-fn search_prs(qualifier: &str) -> Result<Vec<RawPullRequest>, String> {
+async fn search_prs(qualifier: &str) -> Result<Vec<RawPullRequest>, String> {
     let output = Command::new("gh")
         .args([
             "api",
@@ -214,33 +217,27 @@ fn search_prs(qualifier: &str) -> Result<Vec<RawPullRequest>, String> {
             "-f",
             &format!("q=is:pr is:open {qualifier}"),
         ])
-        .output()
+        .kill_on_drop(true)
+        .output();
+    let output = tokio::time::timeout(GH_TIMEOUT, output)
+        .await
+        .map_err(|_| format!("gh timed out after {}s", GH_TIMEOUT.as_secs()))?
         .map_err(|e| format!("Failed to run gh: {e}"))?;
-
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let parsed = serde_json::from_str::<SearchResponse>(&stdout);
-    if let Ok(SearchResponse {
-        data: Some(SearchData {
-            search: Some(result),
-        }),
-    }) = parsed
-    {
-        return Ok(result.nodes.into_iter().flatten().collect());
-    }
 
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
         return Err(format!("gh command failed: {stderr}"));
     }
-    match parsed {
-        Err(e) => Err(format!("Failed to parse JSON: {e}")),
-        Ok(_) => Err("GraphQL response has no search data".to_string()),
-    }
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let response: SearchResponse =
+        serde_json::from_str(&stdout).map_err(|e| format!("Failed to parse JSON: {e}"))?;
+    Ok(response.data.search.nodes)
 }
 
-pub fn fetch_review_requests() -> Result<Vec<PullRequest>, String> {
-    let reviews = search_prs("review-requested:@me")?;
-    let assigned = search_prs("assignee:@me")?;
+pub async fn fetch_review_requests() -> Result<Vec<PullRequest>, String> {
+    let reviews = search_prs("review-requested:@me").await?;
+    let assigned = search_prs("assignee:@me").await?;
 
     // Deduplicate: if a PR appears in both, keep it as Review (higher priority)
     let mut seen: HashSet<(String, u64)> = HashSet::new();

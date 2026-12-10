@@ -34,8 +34,8 @@ pub fn spawn_watcher(
         let mut first_run = true;
 
         loop {
-            match tokio::task::spawn_blocking(github::fetch_review_requests).await {
-                Ok(Ok(prs)) => {
+            match github::fetch_review_requests().await {
+                Ok(prs) => {
                     if !first_run {
                         let current_ids: HashSet<(String, u64)> = prs
                             .iter()
@@ -146,11 +146,8 @@ pub fn spawn_watcher(
 
                     let _ = tx.send(WatcherEvent::Updated(prs));
                 }
-                Ok(Err(e)) => {
-                    let _ = tx.send(WatcherEvent::Error(e));
-                }
                 Err(e) => {
-                    let _ = tx.send(WatcherEvent::Error(format!("Task join error: {e}")));
+                    let _ = tx.send(WatcherEvent::Error(e));
                 }
             }
 
