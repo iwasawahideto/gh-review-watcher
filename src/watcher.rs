@@ -7,6 +7,8 @@ use std::io::Write;
 use tokio::sync::mpsc;
 use tokio::time::{self, Duration};
 
+const REMOVE_AFTER_MISSED_POLLS: u8 = 2;
+
 fn log(msg: &str) {
     if let Ok(mut f) = OpenOptions::new()
         .create(true)
@@ -29,13 +31,14 @@ pub fn spawn_watcher(
 ) {
     tokio::spawn(async move {
         let mut known_prs: HashMap<(String, u64), PullRequest> = HashMap::new();
+        let mut missed_polls: HashMap<(String, u64), u8> = HashMap::new();
         // Tracks (repo, number, hook_name) to avoid running the same on_poll hook twice per PR
         let mut executed_poll: HashSet<(String, u64, String)> = HashSet::new();
         let mut first_run = true;
 
         loop {
-            match tokio::task::spawn_blocking(github::fetch_review_requests).await {
-                Ok(Ok(prs)) => {
+            match github::fetch_review_requests().await {
+                Ok(prs) => {
                     if !first_run {
                         let current_ids: HashSet<(String, u64)> = prs
                             .iter()
@@ -75,31 +78,54 @@ pub fn spawn_watcher(
                         // and resetting known_prs would cause all PRs to be
                         // re-detected as "new" on the next successful poll.
                         if !current_ids.is_empty() {
-                            // Detect removed PRs (were in known_prs but not in current)
-                            if !config.on_remove.is_empty() {
-                                let removed_prs: Vec<PullRequest> = known_prs
-                                    .iter()
-                                    .filter(|(key, _)| !current_ids.contains(key))
-                                    .map(|(_, pr)| pr.clone())
-                                    .collect();
-
-                                if !removed_prs.is_empty() {
-                                    log(&format!("Running {} on_remove hooks for {} removed PRs", config.on_remove.len(), removed_prs.len()));
-                                    let remove_actions = config.on_remove.clone();
-                                    std::thread::spawn(move || {
-                                        for pr in &removed_prs {
-                                            for act in &remove_actions {
-                                                action::run_command(&act.command, pr);
-                                            }
-                                        }
-                                    });
+                            let mut gone: Vec<(String, u64)> = Vec::new();
+                            let mut missing: Vec<String> = Vec::new();
+                            for key in known_prs.keys() {
+                                if current_ids.contains(key) {
+                                    continue;
+                                }
+                                let misses = missed_polls.entry(key.clone()).or_insert(0);
+                                *misses += 1;
+                                if *misses >= REMOVE_AFTER_MISSED_POLLS {
+                                    gone.push(key.clone());
+                                } else {
+                                    missing.push(format!("{}#{}", key.0, key.1));
                                 }
                             }
+                            missed_polls.retain(|key, _| !current_ids.contains(key));
+                            for key in &gone {
+                                missed_polls.remove(key);
+                            }
+                            if !missing.is_empty() {
+                                log(&format!("Missing from this poll, keeping until missed {} times in a row: {}", REMOVE_AFTER_MISSED_POLLS, missing.join(", ")));
+                            }
 
-                            known_prs = prs
+                            let removed_prs: Vec<PullRequest> = gone
                                 .iter()
-                                .map(|pr| ((pr.repo().to_string(), pr.number), pr.clone()))
+                                .filter_map(|key| known_prs.remove(key))
                                 .collect();
+                            if !removed_prs.is_empty() {
+                                let names: Vec<String> = removed_prs
+                                    .iter()
+                                    .map(|pr| format!("{}#{}", pr.repo(), pr.number))
+                                    .collect();
+                                log(&format!("Removed after {} missed polls: {}", REMOVE_AFTER_MISSED_POLLS, names.join(", ")));
+                            }
+                            for pr in &prs {
+                                known_prs.insert((pr.repo().to_string(), pr.number), pr.clone());
+                            }
+
+                            if !removed_prs.is_empty() && !config.on_remove.is_empty() {
+                                log(&format!("Running {} on_remove hooks for {} removed PRs", config.on_remove.len(), removed_prs.len()));
+                                let remove_actions = config.on_remove.clone();
+                                std::thread::spawn(move || {
+                                    for pr in &removed_prs {
+                                        for act in &remove_actions {
+                                            action::run_command(&act.command, pr);
+                                        }
+                                    }
+                                });
+                            }
                         } else {
                             log("Skipping known_prs update: empty API response");
                         }
@@ -122,9 +148,9 @@ pub fn spawn_watcher(
                                     }
                                 }
                             }
-                            // Clean up entries for PRs no longer in the list
+                            // Clean up entries for PRs no longer tracked
                             executed_poll.retain(|(repo, num, _)| {
-                                review_prs.iter().any(|pr| pr.repo() == repo && pr.number == *num)
+                                known_prs.contains_key(&(repo.clone(), *num))
                             });
                             if !to_run.is_empty() {
                                 log(&format!("Running on_poll hooks for {} PR-hook pairs", to_run.len()));
@@ -135,6 +161,8 @@ pub fn spawn_watcher(
                                 });
                             }
                         }
+                    } else if prs.is_empty() {
+                        log("First run: empty response, retrying before loading known set");
                     } else {
                         log(&format!("First run: {} PRs loaded into known set", prs.len()));
                         known_prs = prs
@@ -146,11 +174,9 @@ pub fn spawn_watcher(
 
                     let _ = tx.send(WatcherEvent::Updated(prs));
                 }
-                Ok(Err(e)) => {
-                    let _ = tx.send(WatcherEvent::Error(e));
-                }
                 Err(e) => {
-                    let _ = tx.send(WatcherEvent::Error(format!("Task join error: {e}")));
+                    log(&format!("Poll error: {e}"));
+                    let _ = tx.send(WatcherEvent::Error(e));
                 }
             }
 
