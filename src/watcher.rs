@@ -78,25 +78,39 @@ pub fn spawn_watcher(
                         // and resetting known_prs would cause all PRs to be
                         // re-detected as "new" on the next successful poll.
                         if !current_ids.is_empty() {
-                            let gone: Vec<(String, u64)> = known_prs
-                                .keys()
-                                .filter(|key| !current_ids.contains(*key))
-                                .filter(|key| {
-                                    let misses = missed_polls.entry((*key).clone()).or_insert(0);
-                                    *misses += 1;
-                                    *misses >= REMOVE_AFTER_MISSED_POLLS
-                                })
-                                .cloned()
-                                .collect();
-                            missed_polls.retain(|key, _| !current_ids.contains(key) && !gone.contains(key));
-                            if !missed_polls.is_empty() {
-                                log(&format!("{} PRs missing from this poll; keeping them until missed {} times in a row", missed_polls.len(), REMOVE_AFTER_MISSED_POLLS));
+                            let mut gone: Vec<(String, u64)> = Vec::new();
+                            let mut missing: Vec<String> = Vec::new();
+                            for key in known_prs.keys() {
+                                if current_ids.contains(key) {
+                                    continue;
+                                }
+                                let misses = missed_polls.entry(key.clone()).or_insert(0);
+                                *misses += 1;
+                                if *misses >= REMOVE_AFTER_MISSED_POLLS {
+                                    gone.push(key.clone());
+                                } else {
+                                    missing.push(format!("{}#{}", key.0, key.1));
+                                }
+                            }
+                            missed_polls.retain(|key, _| !current_ids.contains(key));
+                            for key in &gone {
+                                missed_polls.remove(key);
+                            }
+                            if !missing.is_empty() {
+                                log(&format!("Missing from this poll, keeping until missed {} times in a row: {}", REMOVE_AFTER_MISSED_POLLS, missing.join(", ")));
                             }
 
                             let removed_prs: Vec<PullRequest> = gone
                                 .iter()
                                 .filter_map(|key| known_prs.remove(key))
                                 .collect();
+                            if !removed_prs.is_empty() {
+                                let names: Vec<String> = removed_prs
+                                    .iter()
+                                    .map(|pr| format!("{}#{}", pr.repo(), pr.number))
+                                    .collect();
+                                log(&format!("Removed after {} missed polls: {}", REMOVE_AFTER_MISSED_POLLS, names.join(", ")));
+                            }
                             for pr in &prs {
                                 known_prs.insert((pr.repo().to_string(), pr.number), pr.clone());
                             }
@@ -134,7 +148,7 @@ pub fn spawn_watcher(
                                     }
                                 }
                             }
-                            // Clean up entries for PRs no longer in the list
+                            // Clean up entries for PRs no longer tracked
                             executed_poll.retain(|(repo, num, _)| {
                                 known_prs.contains_key(&(repo.clone(), *num))
                             });
@@ -147,6 +161,8 @@ pub fn spawn_watcher(
                                 });
                             }
                         }
+                    } else if prs.is_empty() {
+                        log("First run: empty response, retrying before loading known set");
                     } else {
                         log(&format!("First run: {} PRs loaded into known set", prs.len()));
                         known_prs = prs
