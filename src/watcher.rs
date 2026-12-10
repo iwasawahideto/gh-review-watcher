@@ -147,6 +147,7 @@ pub fn spawn_watcher(
                     let _ = tx.send(WatcherEvent::Updated(prs));
                 }
                 Err(e) => {
+                    log(&format!("Poll error: {e}"));
                     let _ = tx.send(WatcherEvent::Error(e));
                 }
             }
